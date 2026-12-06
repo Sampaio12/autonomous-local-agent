@@ -1,0 +1,11 @@
+__pycache__/
+*.pyc
+*.pyo
+data/
+data-demo/
+.ala_key
+notes.txt
+.venv/
+*.db
+*.db-wal
+*.db-shm

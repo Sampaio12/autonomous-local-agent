@@ -1,0 +1,19 @@
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "autonomous-local-agent"
+version = "0.1.0"
+description = "A safe, local, self-improving autonomous agent in Python (stdlib only)"
+readme = "README.md"
+license = {text = "MIT"}
+authors = [{name = "Marcelo Sampaio"}]
+requires-python = ">=3.10"
+keywords = ["agent", "autonomous", "local", "ai", "security", "hmac"]
+
+[project.scripts]
+ala = "agent.cli:main"
+
+[tool.setuptools]
+packages = ["agent"]
