@@ -1,14 +1,11 @@
 """Tamper-evident audit log: HMAC-SHA256 chained JSONL entries.
 
-Each entry links to the previous entry's HMAC, so editing or deleting
-an entry breaks the chain. The key comes only from the environment
-variable ``ALA_HMAC_KEY`` (hex, 32 bytes). If it is not set, a key is
-generated once and stored (mode 0600) inside the data directory as
-``.ala_key`` — never in the repository — so the log stays verifiable
-across runs.
+The audit key is loaded from ALA_HMAC_KEY (hex, at least 16 bytes), or
+created once as .ala_key in the data directory with restrictive
+permissions. Keep the key stable across runs; losing/changing it makes
+the existing log unverifiable.
 
-Fail-closed: :func:`verify` returns ``False`` on any mismatch, and
-:func:`verify_or_raise` raises :class:`AuditIntegrityError`.
+Fail-closed: malformed or modified logs raise AuditIntegrityError.
 """
 
 from __future__ import annotations
@@ -26,20 +23,34 @@ class AuditIntegrityError(Exception):
 
 def _load_key() -> bytes:
     raw = os.environ.get("ALA_HMAC_KEY", "")
-    if raw:
-        try:
-            key = bytes.fromhex(raw.strip())
-        except ValueError as exc:
-            raise AuditIntegrityError("ALA_HMAC_KEY is not valid hex") from exc
-        if len(key) < 16:
-            raise AuditIntegrityError("ALA_HMAC_KEY is too short (min 16 bytes)")
-        return key
-    # Ephemeral session key: usable for a demo, never persisted.
-    return os.urandom(32)
+    if not raw:
+        raise AuditIntegrityError("ALA_HMAC_KEY is empty")
+    try:
+        key = bytes.fromhex(raw.strip())
+    except ValueError as exc:
+        raise AuditIntegrityError("ALA_HMAC_KEY is not valid hex") from exc
+    if len(key) < 16:
+        raise AuditIntegrityError("ALA_HMAC_KEY is too short (min 16 bytes)")
+    return key
 
 
 def _canonical(entry: dict) -> bytes:
     return json.dumps(entry, sort_keys=True, separators=(",", ":"), ensure_ascii=True).encode()
+
+
+def _read_key_file(path: Path) -> bytes:
+    try:
+        key = bytes.fromhex(path.read_text(encoding="ascii").strip())
+    except (OSError, UnicodeError, ValueError) as exc:
+        raise AuditIntegrityError("Audit key file is missing, unreadable, or invalid") from exc
+    if len(key) < 16:
+        raise AuditIntegrityError("Audit key file is too short (min 16 bytes)")
+    if os.name == "posix":
+        try:
+            os.chmod(path, 0o600)
+        except OSError as exc:
+            raise AuditIntegrityError("Could not secure audit key file permissions") from exc
+    return key
 
 
 class AuditLog:
@@ -49,31 +60,48 @@ class AuditLog:
         self.path = Path(path)
         self.path.parent.mkdir(parents=True, exist_ok=True)
         if key is not None:
+            if len(key) < 16:
+                raise AuditIntegrityError("Audit key is too short (min 16 bytes)")
             self.key = key
         elif os.environ.get("ALA_HMAC_KEY"):
             self.key = _load_key()
         else:
-            # Persist an ephemeral key inside the data dir (never in the
-            # repo) so the chain stays verifiable across runs.
             key_file = self.path.parent / ".ala_key"
-            if key_file.exists():
-                self.key = bytes.fromhex(key_file.read_text().strip())
+            try:
+                fd = os.open(str(key_file), os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+            except FileExistsError:
+                self.key = _read_key_file(key_file)
+            except OSError as exc:
+                raise AuditIntegrityError("Could not create audit key file") from exc
             else:
                 self.key = os.urandom(32)
-                key_file.write_text(self.key.hex())
-                os.chmod(key_file, 0o600)
+                try:
+                    with os.fdopen(fd, "w", encoding="ascii") as fh:
+                        fh.write(self.key.hex() + "\n")
+                        fh.flush()
+                        os.fsync(fh.fileno())
+                except OSError as exc:
+                    raise AuditIntegrityError("Could not persist audit key") from exc
         self._prev = self._last_hmac()
+        if not self.verify():
+            raise AuditIntegrityError("Audit log integrity compromised")
 
     def _last_hmac(self) -> str:
         if not self.path.exists():
             return "0" * 64
-        last = ""
-        with self.path.open(encoding="utf-8") as fh:
-            for line in fh:
-                line = line.strip()
-                if line:
-                    last = json.loads(line).get("hmac", "")
-        return last or "0" * 64
+        last = "0" * 64
+        try:
+            with self.path.open(encoding="utf-8") as fh:
+                for line in fh:
+                    line = line.strip()
+                    if line:
+                        entry = json.loads(line)
+                        if not isinstance(entry, dict):
+                            raise ValueError("entry is not an object")
+                        last = entry.get("hmac", "")
+        except (OSError, UnicodeError, json.JSONDecodeError, ValueError) as exc:
+            raise AuditIntegrityError("Audit log is malformed or unreadable") from exc
+        return last
 
     def append(self, event: str, details: dict | None = None) -> dict:
         entry = {
@@ -83,8 +111,13 @@ class AuditLog:
         }
         mac = hmac.new(self.key, _canonical(entry), hashlib.sha256).hexdigest()
         entry["hmac"] = mac
-        with self.path.open("a", encoding="utf-8") as fh:
-            fh.write(json.dumps(entry, sort_keys=True) + "\n")
+        try:
+            with self.path.open("a", encoding="utf-8") as fh:
+                fh.write(json.dumps(entry, sort_keys=True) + "\n")
+                fh.flush()
+                os.fsync(fh.fileno())
+        except OSError as exc:
+            raise AuditIntegrityError("Could not persist audit entry") from exc
         self._prev = mac
         return entry
 
@@ -92,17 +125,32 @@ class AuditLog:
         if not self.path.exists():
             return []
         out = []
-        with self.path.open(encoding="utf-8") as fh:
-            for line in fh:
-                line = line.strip()
-                if line:
-                    out.append(json.loads(line))
+        try:
+            with self.path.open(encoding="utf-8") as fh:
+                for line in fh:
+                    line = line.strip()
+                    if line:
+                        entry = json.loads(line)
+                        if not isinstance(entry, dict):
+                            return []
+                        out.append(entry)
+        except (OSError, UnicodeError, json.JSONDecodeError):
+            return []
         return out
 
     def verify(self) -> bool:
         prev = "0" * 64
-        for entry in self.entries():
+        entries = self.entries()
+        if self.path.exists() and self.path.stat().st_size and not entries:
+            return False
+        for entry in entries:
             stored = entry.get("hmac", "")
+            if not isinstance(stored, str) or len(stored) != 64:
+                return False
+            try:
+                int(stored, 16)
+            except ValueError:
+                return False
             check = {k: v for k, v in entry.items() if k != "hmac"}
             if check.get("prev") != prev:
                 return False

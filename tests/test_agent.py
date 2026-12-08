@@ -1,5 +1,7 @@
 """Tests for the Autonomous Local Agent (stdlib only: unittest)."""
 
+import contextlib
+import io
 import json
 import os
 import tempfile
@@ -12,6 +14,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
 from agent.agent import Agent
 from agent.audit import AuditIntegrityError, AuditLog
+from agent.cli import _build_parser
 from agent.evaluator import StepResult, evaluate
 from agent.memory import Memory
 from agent.planner import plan
@@ -73,19 +76,44 @@ class TestAudit(unittest.TestCase):
     def test_chain_verifies_and_tamper_breaks_it(self):
         with tempfile.TemporaryDirectory() as tmp:
             key = os.urandom(32)
-            log = AuditLog(Path(tmp) / "audit.jsonl", key=key)
+            path = Path(tmp) / "audit.jsonl"
+            log = AuditLog(path, key=key)
             log.append("goal_received", {"goal": "test"})
             log.append("step_executed", {"step": "echo"})
             self.assertTrue(log.verify())
-            # Tamper with the first entry.
             entries = log.entries()
             entries[0]["details"] = {"goal": "forged"}
-            with (Path(tmp) / "audit.jsonl").open("w") as fh:
+            with path.open("w", encoding="utf-8") as fh:
                 for entry in entries:
                     fh.write(json.dumps(entry) + "\n")
             self.assertFalse(log.verify())
             with self.assertRaises(AuditIntegrityError):
                 log.verify_or_raise()
+            with self.assertRaises(AuditIntegrityError):
+                AuditLog(path, key=key)
+
+    def test_generated_key_is_persisted_and_reused(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "audit.jsonl"
+            first = AuditLog(path)
+            first.append("first", {})
+            second = AuditLog(path)
+            self.assertEqual(first.key, second.key)
+            self.assertTrue(second.verify())
+            if os.name == "posix":
+                mode = (Path(tmp) / ".ala_key").stat().st_mode & 0o777
+                self.assertEqual(mode, 0o600)
+
+    def test_invalid_persisted_key_fails_closed(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            (Path(tmp) / ".ala_key").write_text("not-hex", encoding="ascii")
+            with self.assertRaises(AuditIntegrityError):
+                AuditLog(Path(tmp) / "audit.jsonl")
+
+    def test_short_explicit_key_rejected(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            with self.assertRaises(AuditIntegrityError):
+                AuditLog(Path(tmp) / "audit.jsonl", key=b"short")
 
 
 class TestEvaluator(unittest.TestCase):
@@ -112,14 +140,18 @@ class TestAgent(unittest.TestCase):
             self.assertEqual(result["score"], 1.0)
             self.assertEqual(len(agent.memory.task_history()), 1)
             self.assertEqual(len(agent.memory.lessons()), 1)
+            self.assertIn("step_started", [e["event"] for e in agent.audit.entries()])
             agent.close()
 
     def test_mutating_step_blocked_without_approval(self):
         with tempfile.TemporaryDirectory() as tmp:
-            agent = Agent(tmp, approver=lambda step: False)  # refuse everything
+            agent = Agent(tmp, approver=lambda step: False)
             result = agent.run("save note: hello world")
             self.assertTrue(result["results"][0]["refused"])
-            self.assertEqual(result["score"], 1.0)  # refusal is not a failure
+            self.assertEqual(result["score"], 1.0)
+            events = [e["event"] for e in agent.audit.entries()]
+            self.assertIn("approval_denied", events)
+            self.assertNotIn("step_started", events)
             agent.close()
 
     def test_mutating_step_runs_with_approval(self):
@@ -127,7 +159,17 @@ class TestAgent(unittest.TestCase):
             agent = Agent(tmp, approver=lambda step: True)
             result = agent.run("save note: hello world")
             self.assertTrue(result["results"][0]["success"])
+            events = [e["event"] for e in agent.audit.entries()]
+            self.assertLess(events.index("approval_granted"), events.index("step_started"))
+            self.assertLess(events.index("step_started"), events.index("step_executed"))
             agent.close()
+
+
+class TestCLI(unittest.TestCase):
+    def test_run_command_has_no_unattended_approval_flag(self):
+        with self.assertRaises(SystemExit):
+            with contextlib.redirect_stderr(io.StringIO()):
+                _build_parser().parse_args(["run", "save note: unsafe", "--yes"])
 
 
 if __name__ == "__main__":

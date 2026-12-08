@@ -2,7 +2,6 @@
 
 Usage:
     python -m agent run "summarize README.md" --data data
-    python -m agent run "save note: buy milk" --yes --data data
     python -m agent skills
     python -m agent audit --data data
     python -m agent memory --data data
@@ -17,9 +16,8 @@ import sys
 from pathlib import Path
 
 from .agent import Agent
-from .audit import AuditIntegrityError
+from .audit import AuditIntegrityError, AuditLog
 from .memory import Memory
-from .audit import AuditLog
 from .skills import list_skills
 
 
@@ -31,8 +29,6 @@ def _build_parser() -> argparse.ArgumentParser:
     run_p = sub.add_parser("run", help="Run the agent on a goal.")
     run_p.add_argument("goal", help="Goal in plain language, e.g. 'summarize README.md'")
     run_p.add_argument("--data", default="data", help="Data directory (default: data)")
-    run_p.add_argument("--yes", action="store_true",
-                       help="Auto-approve mutating steps (demo only; every approval is audited).")
 
     sub.add_parser("skills", help="List available skills.")
 
@@ -65,25 +61,30 @@ def main(argv: list[str] | None = None) -> int:
 
         if args.command == "memory":
             mem = Memory(Path(args.data) / "memory.db")
-            print("Facts:", json.dumps(mem.all_facts(), indent=2))
-            print("Tasks:", json.dumps(mem.task_history(), indent=2))
-            print("Lessons:", json.dumps(mem.lessons(), indent=2))
-            mem.close()
+            try:
+                print("Facts:", json.dumps(mem.all_facts(), indent=2))
+                print("Tasks:", json.dumps(mem.task_history(), indent=2))
+                print("Lessons:", json.dumps(mem.lessons(), indent=2))
+            finally:
+                mem.close()
             return 0
 
         if args.command == "demo":
             agent = Agent(args.data, approver=lambda step: True)
-            result = agent.run("show system info. count lines in README.md")
-            print(json.dumps(result, indent=2, ensure_ascii=False))
-            agent.close()
+            try:
+                result = agent.run("show system info. count lines in README.md")
+                print(json.dumps(result, indent=2, ensure_ascii=False))
+            finally:
+                agent.close()
             return 0
 
         if args.command == "run":
-            approver = (lambda step: True) if args.yes else None
-            agent = Agent(args.data, approver=approver)
-            result = agent.run(args.goal)
-            print(json.dumps(result, indent=2, ensure_ascii=False))
-            agent.close()
+            agent = Agent(args.data)
+            try:
+                result = agent.run(args.goal)
+                print(json.dumps(result, indent=2, ensure_ascii=False))
+            finally:
+                agent.close()
             return 0
     except AuditIntegrityError as exc:
         print(f"FAIL-CLOSED: {exc}", file=sys.stderr)
@@ -92,7 +93,3 @@ def main(argv: list[str] | None = None) -> int:
         print(f"Error: {exc}", file=sys.stderr)
         return 2
     return 0
-
-
-if __name__ == "__main__":
-    raise SystemExit(main())

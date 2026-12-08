@@ -3,26 +3,26 @@
 A safe, local, self-improving autonomous agent in Python — **stdlib only**.
 
 The agent plans a goal, executes it step by step, evaluates itself, and
-learns from the outcome — without ever sending data anywhere, running
-shell commands, or acting without human approval for anything mutating.
+learns from the outcome. It does not send data anywhere or run shell
+commands. Mutating actions require an interactive human approval.
 
 ```
 propose -> human approval (mutating actions) -> execute
        -> evaluate -> learn -> audit (HMAC chain)
 ```
 
-## Why it stands out
+## Safety model
 
-- **Self-improvement, safely** — every run ends with a scored
-  self-evaluation and a lesson stored in persistent memory, so the
-  next run starts smarter. The agent never rewrites its own code.
-- **Human approval gate** — read-only steps run freely; anything that
-  changes state needs an explicit human "yes". A refusal is recorded,
-  not bypassed.
-- **Tamper-evident audit** — every action is chained into an
-  HMAC-SHA256 JSONL log. Edit one entry and the chain breaks.
-- **Fail-closed** — an audit or approval failure stops the run.
-- **100% local** — no network, no API keys, no telemetry, no shell.
+- **Human approval** — mutating steps require an explicit interactive approval.
+  The normal `run` command has no unattended approval flag.
+- **Demo isolation** — the built-in demo uses automatic approval only for its
+  fixed, disposable demo goal and writes to `data-demo/`.
+- **Tamper-evident audit** — actions are chained into an HMAC-SHA256 JSONL log.
+- **Fail-closed** — the audit chain is checked before a goal runs; malformed
+  or modified logs stop execution.
+- **Local-only design** — built-in skills do not make network requests or run
+  shell commands. Read-only file skills can access files available to the
+  current OS user; use only in a trusted local workspace.
 
 ## Quick start
 
@@ -30,30 +30,31 @@ propose -> human approval (mutating actions) -> execute
 git clone https://github.com/Sampaio12/autonomous-local-agent.git
 cd autonomous-local-agent
 
-# See the skills
 python -m agent skills
-
-# Run a goal (read-only: no approval needed)
 python -m agent run "show system info. count lines in README.md"
-
-# A mutating goal asks for approval first
 python -m agent run "save note: review the audit log weekly"
-
-# Verify the audit chain
 python -m agent audit
-
-# See memory: facts, tasks, lessons
 python -m agent memory
-
-# Built-in demo
 python -m agent demo
 ```
 
-Set a durable HMAC key for the audit log (optional; otherwise an
-ephemeral session key is used):
+The second command prompts before appending a note. The prompt defaults
+to **No**. The demo is the only built-in path that automatically approves
+its fixed demonstration goal.
+
+## Audit key
+
+By default, a random 32-byte key is created once in `data/.ala_key`
+(or the selected data directory) and reused across runs. On POSIX systems
+the file is created with mode `0600`. Keep this file private and backed up:
+losing it makes the existing audit log unverifiable.
+
+Alternatively, set `ALA_HMAC_KEY` to a stable hexadecimal key of at least
+16 bytes. Do not rotate or change the key while retaining the old log; doing
+so intentionally causes verification to fail.
 
 ```bash
-export ALA_HMAC_KEY=$(python -c "import os; print(os.urandom(32).hex())")
+export ALA_HMAC_KEY="$(python -c 'import secrets; print(secrets.token_hex(32))')"
 ```
 
 ## Skills
@@ -65,18 +66,9 @@ export ALA_HMAC_KEY=$(python -c "import os; print(os.urandom(32).hex())")
 | `count_lines` | read-only | Count lines/chars in a file |
 | `summarize_file` | read-only | Preview and summarize a text file |
 | `echo` | read-only | Repeat text back |
-| `save_note` | **mutating** | Append a note (needs approval) |
+| `save_note` | **mutating** | Append a note (needs interactive approval) |
 
 Custom skills are plain functions — see `examples/skills_example.py`.
-
-## Project layout
-
-```
-agent/            # planner, skills, memory, evaluator, audit, CLI
-tests/            # unittest suite (stdlib only)
-examples/         # demo + custom skill example
-docs/             # architecture.md
-```
 
 ## Tests
 
@@ -86,8 +78,9 @@ python -m unittest discover -s tests -v
 
 ## Security
 
-See [SECURITY.md](SECURITY.md). Defensive by design: local only, no
-shell, approval gate, HMAC audit, fail-closed.
+See [SECURITY.md](SECURITY.md). The audit chain is tamper-evident, not
+a defense against an attacker who can modify both the log and its key.
+Use OS account permissions and backups to protect the data directory.
 
 ## License
 
