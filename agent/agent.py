@@ -1,13 +1,8 @@
 """Core agent: propose -> approve -> execute -> evaluate -> learn.
 
-The human approval gate is the safety core:
-- Read-only steps run immediately.
-- Mutating steps (``Step.mutating`` or a mutating skill) are only
-  executed if ``approve`` returns True for that step. The default
-  approver asks on the terminal; ``--yes`` in the CLI is only for
-  demos and still logs every approval in the audit log.
-- Any approval failure, audit failure or unexpected error stops the
-  run (fail-closed) and records the task as failed.
+Read-only steps run immediately. Mutating steps require an explicit
+interactive approval; the CLI has no unattended approval switch.
+Unexpected approval or audit failures stop execution (fail-closed).
 """
 
 from __future__ import annotations
@@ -66,7 +61,6 @@ class Agent:
             self.audit.append("approval_granted", {"step": step.to_dict()})
         try:
             args = dict(step.args)
-            # Map the step description to a sensible default argument.
             if step.skill in ("count_lines", "summarize_file") and "path" not in args:
                 import re as _re
 
@@ -78,6 +72,9 @@ class Agent:
                 args["text"] = step.description
             if step.skill == "list_directory" and "path" not in args:
                 args["path"] = "."
+            # Persist intent before invoking a skill. If the audit store is
+            # unavailable, the operation must not begin.
+            self.audit.append("step_started", {"step": step.to_dict()})
             result = run_skill(step.skill, **args)
             self.audit.append("step_executed", {"step": step.to_dict(), "result": str(result)[:500]})
             return StepResult(step.description, success=True, detail=str(result)[:500])
