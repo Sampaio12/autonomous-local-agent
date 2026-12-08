@@ -2,19 +2,17 @@
 
 ## Safety model
 
-This project is defensive by design:
+- **Local-only built-ins** — no network calls, external APIs, telemetry, or shell execution.
+- **Human approval gate** — mutating actions require an interactive approval; the normal CLI does not expose an unattended approval switch. The built-in demo is fixed and isolated to `data-demo/`.
+- **Tamper-evident audit** — actions are recorded in an HMAC-SHA256 chained log. The key is stored in the data directory with restrictive permissions on POSIX, or supplied through `ALA_HMAC_KEY`.
+- **Fail-closed** — the audit chain is verified before a goal runs; malformed or modified logs stop execution.
 
-- **Local only** — no network calls, no external APIs, no telemetry.
-- **No shell execution** — skills never run shell commands.
-- **Human approval gate** — every mutating action needs explicit human
-  approval before it runs. A refusal is recorded, not bypassed.
-- **Tamper-evident audit** — every action is recorded in an HMAC-SHA256
-  chained log (`ALA_HMAC_KEY` from the environment, never committed).
-- **Fail-closed** — an audit or approval failure stops the run.
+The audit chain detects accidental or unauthorized modification when the key
+remains protected. It is not protection against an attacker who can alter both
+the audit log and its key. Protect and back up the data directory.
 
 ## Reporting a vulnerability
 
 Please report security issues privately by opening a draft security
-advisory on GitHub or contacting the maintainer, instead of filing a
-public issue. Do not include real credentials or personal data in any
-report.
+advisory on GitHub or contacting the maintainer. Do not include real
+credentials or personal data in any report.
