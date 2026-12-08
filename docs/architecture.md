@@ -5,11 +5,12 @@
 ```
 goal
   -> planner.plan()          # goal -> ordered steps, each matched to a skill
-  -> approval gate           # mutating steps need a human "yes"
+  -> approval gate           # mutating steps need an interactive human "yes"
+  -> audit step_started      # durable intent record before invoking a skill
   -> skills.run_skill()      # local, stdlib-only capabilities
   -> evaluator.evaluate()    # transparent 0..1 score
   -> memory.add_lesson()     # lesson stored for the next run
-  -> audit.append()          # every step in the HMAC-chained log
+  -> audit.append()          # HMAC-SHA256 chained JSONL log
 ```
 
 ## Components
@@ -26,12 +27,14 @@ goal
 
 ## Safety invariants
 
-1. A mutating step never runs without approval — the check happens
-   in `Agent._execute_step`, not in the skill.
-2. A failed audit verification raises before any goal runs.
-3. Skills cannot reach the network or a shell; they only read files,
-   list directories, or append a note the human approved.
-4. The agent never rewrites its own code. "Self-improvement" means
-   recording lessons and facts in memory, not self-modification.
-5. Secrets: the HMAC key comes from `ALA_HMAC_KEY` (hex, >=16 bytes)
-   and is never written to disk by the agent.
+1. A mutating step is gated by interactive approval in `Agent._execute_step`.
+   The normal CLI does not provide a non-interactive approval bypass.
+2. A failed audit verification raises before a goal runs.
+3. A durable `step_started` event is written before a skill is invoked.
+4. Built-in skills do not access the network or invoke a shell; read-only
+   skills can read files accessible to the current OS account.
+5. The agent never rewrites its own code. "Self-improvement" means recording
+   lessons and facts in memory, not self-modification.
+6. The default HMAC key is persisted in `.ala_key` in the data directory;
+   on POSIX it is created with mode `0600`. An environment key must remain
+   stable to verify an existing audit log.
